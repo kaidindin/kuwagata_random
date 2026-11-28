@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ランダムクワガタ</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 20px;
+    background: #1b130c; color: #f3e6c8;
+    font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; text-align: center; padding: 24px;
+  }
+  .beetle { font-size: 72px; animation: walk 0.6s infinite alternate ease-in-out; }
+  @keyframes walk { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
+  h1 { margin: 0; font-size: 22px; letter-spacing: 0.05em; }
+  #msg { font-size: 15px; opacity: 0.85; min-height: 1.5em; }
+  button {
+    font-size: 18px; font-weight: bold; padding: 14px 28px; border: none; border-radius: 999px;
+    background: #c9852b; color: #1b130c; cursor: pointer;
+  }
+  button:active { transform: scale(0.96); }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+  <div class="beetle">🪲</div>
+  <h1>ランダムクワガタ</h1>
+  <div id="msg">クワガタを探しています…</div>
+  <button id="again" class="hide">もう一匹さがす</button>
+
+<script>
+const API = 'https://ja.wikipedia.org/w/api.php';
+const ROOT = 'Category:クワガタムシ科';
+const MAX_DEPTH = 4;      // サブカテゴリ（属など）を何階層までたどるか
+const MAX_CATS = 120;     // たどるカテゴリ数の上限
+const CACHE_KEY = 'kuwagata_titles_v1';
+const CACHE_MS = 24 * 60 * 60 * 1000; // 1日キャッシュ
+
+const msg = document.getElementById('msg');
+const againBtn = document.getElementById('again');
+
+async function api(params) {
+  const u = new URL(API);
+  Object.entries({ format: 'json', origin: '*', ...params })
+    .forEach(([k, v]) => u.searchParams.set(k, v));
+  const r = await fetch(u);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+// カテゴリの中身（記事＋サブカテゴリ）を全部取る
+async function categoryMembers(cat) {
+  const out = [];
+  let cont;
+  do {
+    const p = { action: 'query', list: 'categorymembers', cmtitle: cat,
+                cmnamespace: '0|14', cmlimit: '500' };
+    if (cont) p.cmcontinue = cont;
+    const j = await api(p);
+    out.push(...((j.query && j.query.categorymembers) || []));
+    cont = j.continue && j.continue.cmcontinue;
+  } while (cont);
+  return out;
+}
+
+// カテゴリを下までたどって記事名を集める
+async function collectFromCategory() {
+  const titles = new Set();
+  const seen = new Set([ROOT]);
+  let queue = [ROOT];
+  for (let depth = 0; depth <= MAX_DEPTH && queue.length; depth++) {
+    const next = [];
+    for (const cat of queue) {
+      if (seen.size > MAX_CATS) break;
+      const members = await categoryMembers(cat);
+      for (const m of members) {
+        if (m.ns === 0) titles.add(m.title);
+        else if (m.ns === 14 && !seen.has(m.title)) { seen.add(m.title); next.push(m.title); }
+      }
+      msg.textContent = `クワガタを探しています…（${titles.size}匹発見）`;
+    }
+    queue = next;
+  }
+  return [...titles];
+}
+
+// 予備：タイトルに「クワガタ」が入った記事を検索
+async function collectFromSearch() {
+  const j = await api({ action: 'query', list: 'search', srsearch: 'intitle:クワガタ',
+                        srnamespace: '0', srlimit: '500' });
+  return ((j.query && j.query.search) || []).map(s => s.title);
+}
+
+function loadCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY));
+    if (c && Date.now() - c.t < CACHE_MS && c.list.length) return c.list;
+  } catch (e) {}
+  return null;
+}
+function saveCache(list) {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), list })); } catch (e) {}
+}
+
+async function getTitles() {
+  const cached = loadCache();
+  if (cached) return cached;
+  let list = [];
+  try { list = await collectFromCategory(); } catch (e) { console.log(e); }
+  if (list.length < 5) {
+    try { list = [...new Set([...list, ...(await collectFromSearch())])]; } catch (e) { console.log(e); }
+  }
+  if (list.length) saveCache(list);
+  return list;
+}
+
+async function go() {
+  againBtn.classList.add('hide');
+  msg.textContent = 'クワガタを探しています…';
+  const list = await getTitles();
+  if (!list.length) {
+    msg.textContent = 'クワガタが見つかりませんでした…（通信を確認してね）';
+    againBtn.classList.remove('hide');
+    return;
+  }
+  const title = list[Math.floor(Math.random() * list.length)];
+  msg.textContent = `「${title}」へ飛びます！（全${list.length}匹から抽選）`;
+  const url = 'https://ja.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_'));
+  setTimeout(() => { location.href = url; }, 400);
+  setTimeout(() => againBtn.classList.remove('hide'), 1500);
+}
+
+againBtn.addEventListener('click', go);
+// 戻るボタンで帰ってきたときもう一回抽選できるように
+window.addEventListener('pageshow', e => { if (e.persisted) againBtn.classList.remove('hide'); });
+go();
+</script>
+</body>
+</html>
