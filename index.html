@@ -35,8 +35,8 @@
 
 <script>
 // リストの形が変わったのでキャッシュ名を変更（古いリストは捨てる）
-const CACHE_KEY = 'kuwagata_species_v3';
-try { ['kuwagata_titles_v1', 'kuwagata_titles_v2'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
+const CACHE_KEY = 'kuwagata_species_ja_v4';
+try { ['kuwagata_titles_v1', 'kuwagata_titles_v2', 'kuwagata_species_v3'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 const CACHE_MS = 24 * 60 * 60 * 1000; // 1日キャッシュ
 
 const msg = document.getElementById('msg');
@@ -44,16 +44,13 @@ const againBtn = document.getElementById('again');
 
 // ---- 方法1：Wikidataの生物分類から「クワガタムシ科の“種”」だけを取る ----
 // P105 = 分類階級, Q7432 = 種。属・科などは入らない。
-// 日本語版の記事があればそれ、なければ英語版の記事へ飛ぶ。
+// 日本語版Wikipediaに記事がある種だけ。
 const SPARQL = `
-SELECT ?item ?sci ?jaTitle ?enTitle WHERE {
+SELECT ?item ?jaTitle WHERE {
   ?root wdt:P225 "Lucanidae" .
   ?item wdt:P171* ?root ;
         wdt:P105 wd:Q7432 .
-  OPTIONAL { ?item wdt:P225 ?sci . }
-  OPTIONAL { ?ja schema:about ?item ; schema:isPartOf <https://ja.wikipedia.org/> ; schema:name ?jaTitle . }
-  OPTIONAL { ?en schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?enTitle . }
-  FILTER(BOUND(?jaTitle) || BOUND(?enTitle))
+  ?ja schema:about ?item ; schema:isPartOf <https://ja.wikipedia.org/> ; schema:name ?jaTitle .
 }`;
 
 async function collectFromWikidata() {
@@ -65,8 +62,7 @@ async function collectFromWikidata() {
   for (const b of j.results.bindings) {
     const id = b.item.value;
     if (byItem.has(id)) continue;
-    if (b.jaTitle) byItem.set(id, { t: b.jaTitle.value, lang: 'ja' });
-    else byItem.set(id, { t: b.enTitle.value, lang: 'en', sci: b.sci ? b.sci.value : '' });
+    byItem.set(id, { t: b.jaTitle.value, lang: 'ja' });
   }
   return [...byItem.values()];
 }
@@ -150,7 +146,7 @@ async function getList() {
 
 async function go() {
   againBtn.classList.add('hide');
-  msg.textContent = '世界中からクワガタを探しています…';
+  msg.textContent = 'クワガタを探しています…';
   const list = await getList();
   if (!list.length) {
     msg.textContent = 'クワガタが見つかりませんでした…（通信を確認してね）';
@@ -158,9 +154,8 @@ async function go() {
     return;
   }
   const pick = list[Math.floor(Math.random() * list.length)];
-  const label = pick.lang === 'ja' ? `「${pick.t}」` : `「${pick.sci || pick.t}」（英語版）`;
-  msg.textContent = `${label}へ飛びます！（全${list.length}種から抽選）`;
-  const url = `https://${pick.lang}.wikipedia.org/wiki/` + encodeURIComponent(pick.t.replace(/ /g, '_'));
+  msg.textContent = `「${pick.t}」へ飛びます！（全${list.length}種から抽選）`;
+  const url = 'https://ja.wikipedia.org/wiki/' + encodeURIComponent(pick.t.replace(/ /g, '_'));
   setTimeout(() => { location.href = url; }, 900);
   setTimeout(() => againBtn.classList.remove('hide'), 1800);
 }
