@@ -34,24 +34,26 @@
   <button id="again" class="hide">もう一匹さがす</button>
 
 <script>
-// 前のバージョンのキャッシュ（クワガタPなどが混ざっている）を使わないようにキー名を変更
-const CACHE_KEY = 'kuwagata_titles_v2';
-try { localStorage.removeItem('kuwagata_titles_v1'); } catch (e) {}
+// リストの形が変わったのでキャッシュ名を変更（古いリストは捨てる）
+const CACHE_KEY = 'kuwagata_species_v3';
+try { ['kuwagata_titles_v1', 'kuwagata_titles_v2'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 const CACHE_MS = 24 * 60 * 60 * 1000; // 1日キャッシュ
 
 const msg = document.getElementById('msg');
 const againBtn = document.getElementById('again');
 
-// ---- 方法1：Wikidataの生物分類から「クワガタムシ科の生き物」だけを取る ----
-// 学名 Lucanidae（クワガタムシ科）の子孫にあたる生物で、日本語版Wikipediaに記事があるものだけ。
-// 生物分類で選ぶので、ボカロPや作品名などは入らない。
+// ---- 方法1：Wikidataの生物分類から「クワガタムシ科の“種”」だけを取る ----
+// P105 = 分類階級, Q7432 = 種。属・科などは入らない。
+// 日本語版の記事があればそれ、なければ英語版の記事へ飛ぶ。
 const SPARQL = `
-SELECT DISTINCT ?title WHERE {
+SELECT ?item ?sci ?jaTitle ?enTitle WHERE {
   ?root wdt:P225 "Lucanidae" .
-  ?item wdt:P171* ?root .
-  ?article schema:about ?item ;
-           schema:isPartOf <https://ja.wikipedia.org/> ;
-           schema:name ?title .
+  ?item wdt:P171* ?root ;
+        wdt:P105 wd:Q7432 .
+  OPTIONAL { ?item wdt:P225 ?sci . }
+  OPTIONAL { ?ja schema:about ?item ; schema:isPartOf <https://ja.wikipedia.org/> ; schema:name ?jaTitle . }
+  OPTIONAL { ?en schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?enTitle . }
+  FILTER(BOUND(?jaTitle) || BOUND(?enTitle))
 }`;
 
 async function collectFromWikidata() {
@@ -59,15 +61,23 @@ async function collectFromWikidata() {
   const r = await fetch(u, { headers: { 'Accept': 'application/sparql-results+json' } });
   if (!r.ok) throw new Error('Wikidata HTTP ' + r.status);
   const j = await r.json();
-  return j.results.bindings.map(b => b.title.value);
+  const byItem = new Map(); // 同じ種が2行出ることがあるのでまとめる
+  for (const b of j.results.bindings) {
+    const id = b.item.value;
+    if (byItem.has(id)) continue;
+    if (b.jaTitle) byItem.set(id, { t: b.jaTitle.value, lang: 'ja' });
+    else byItem.set(id, { t: b.enTitle.value, lang: 'en', sci: b.sci ? b.sci.value : '' });
+  }
+  return [...byItem.values()];
 }
 
-// ---- 方法2（予備）：Wikipediaの「クワガタムシ科」カテゴリをたどる ----
-// タイトル検索はやめた（クワガタPなどが混ざるため）
+// ---- 方法2（予備）：日本語版Wikipediaの「クワガタムシ科」カテゴリをたどる ----
 const API = 'https://ja.wikipedia.org/w/api.php';
 const ROOT = 'Category:クワガタムシ科';
 const MAX_DEPTH = 4;
 const MAX_CATS = 120;
+// 種ではない記事（〜属、〜科、〜亜科、〜族、〜亜属）をはじく
+const NOT_SPECIES = /(属|科|族)$/;
 
 async function api(params) {
   const u = new URL(API);
@@ -102,13 +112,13 @@ async function collectFromCategory() {
       if (seen.size > MAX_CATS) break;
       const members = await categoryMembers(cat);
       for (const m of members) {
-        if (m.ns === 0) titles.add(m.title);
+        if (m.ns === 0) { if (!NOT_SPECIES.test(m.title)) titles.add(m.title); }
         else if (m.ns === 14 && !seen.has(m.title)) { seen.add(m.title); next.push(m.title); }
       }
     }
     queue = next;
   }
-  return [...titles];
+  return [...titles].map(t => ({ t, lang: 'ja' }));
 }
 
 // ---- キャッシュ ----
@@ -123,34 +133,36 @@ function saveCache(list) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), list })); } catch (e) {}
 }
 
-async function getTitles() {
+async function getList() {
   const cached = loadCache();
   if (cached) return cached;
   let list = [];
   try { list = await collectFromWikidata(); } catch (e) { console.log(e); }
   if (list.length < 5) {
     msg.textContent = 'べつの方法でクワガタを探しています…';
-    try { list = await collectFromCategory(); } catch (e) { console.log(e); }
+    let backup = [];
+    try { backup = await collectFromCategory(); } catch (e) { console.log(e); }
+    if (backup.length > list.length) list = backup; // 多く取れたほうを使う
   }
-  list = [...new Set(list)];
   if (list.length) saveCache(list);
   return list;
 }
 
 async function go() {
   againBtn.classList.add('hide');
-  msg.textContent = 'クワガタを探しています…';
-  const list = await getTitles();
+  msg.textContent = '世界中からクワガタを探しています…';
+  const list = await getList();
   if (!list.length) {
     msg.textContent = 'クワガタが見つかりませんでした…（通信を確認してね）';
     againBtn.classList.remove('hide');
     return;
   }
-  const title = list[Math.floor(Math.random() * list.length)];
-  msg.textContent = `「${title}」へ飛びます！（全${list.length}匹から抽選）`;
-  const url = 'https://ja.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_'));
-  setTimeout(() => { location.href = url; }, 600);
-  setTimeout(() => againBtn.classList.remove('hide'), 1500);
+  const pick = list[Math.floor(Math.random() * list.length)];
+  const label = pick.lang === 'ja' ? `「${pick.t}」` : `「${pick.sci || pick.t}」（英語版）`;
+  msg.textContent = `${label}へ飛びます！（全${list.length}種から抽選）`;
+  const url = `https://${pick.lang}.wikipedia.org/wiki/` + encodeURIComponent(pick.t.replace(/ /g, '_'));
+  setTimeout(() => { location.href = url; }, 900);
+  setTimeout(() => againBtn.classList.remove('hide'), 1800);
 }
 
 function showWelcomeBack() {
@@ -161,7 +173,6 @@ function showWelcomeBack() {
 againBtn.addEventListener('click', go);
 
 // 戻るボタンで帰ってきたとき：自動で飛ばずにボタンを出す
-// （自動で飛ぶと、戻るたびに別のクワガタへ飛ばされて抜け出せなくなるため）
 window.addEventListener('pageshow', e => { if (e.persisted) showWelcomeBack(); });
 
 let cameBack = false;
